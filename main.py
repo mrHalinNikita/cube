@@ -3,6 +3,7 @@
 import platform
 import threading
 import wx
+import wx.adv
 import modes
 import icons
 
@@ -27,28 +28,28 @@ class CubeApp(wx.App):
 
 #==============================================================================
 
-class TaskBarIcon(wx.TaskBarIcon):
+class TaskBarIcon(wx.adv.TaskBarIcon):
     def __init__(self):
         super(TaskBarIcon, self).__init__()
         self.SetupIcon()
-        self.Bind(wx.EVT_TASKBAR_LEFT_DOWN, self.OnLeftClick)
+        self.Bind(wx.adv.EVT_TASKBAR_LEFT_DOWN, self.OnLeftClick)
 
     def CreatePopupMenu(self):
         menu = wx.Menu()
-        exit = wx.MenuItem(menu, -1, u'Закрыть')
-        menu.Bind(wx.EVT_MENU, self.OnExit, id=exit.GetId())
-        menu.AppendItem(exit)
+        exit_item = wx.MenuItem(menu, wx.ID_EXIT, u'Закрыть')
+        menu.Append(exit_item)
+        menu.Bind(wx.EVT_MENU, self.OnExit, id=wx.ID_EXIT)
         return menu
 
     def SetupIcon(self):
-        img = icons.icon_16
         self.SetIcon(icons.icon_16.GetIcon(), u"Куб")
 
     def OnLeftClick(self, event):
         frame = wx.GetApp().GetTopWindow()
-        frame.Show()
-        frame.Restore()
-        frame.Raise()
+        if frame:
+            frame.Show()
+            frame.Restore()
+            frame.Raise()
 
     def OnExit(self, event):
         wx.GetApp().GetTopWindow().Destroy()
