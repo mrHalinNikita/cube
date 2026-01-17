@@ -1,11 +1,11 @@
-# -*- coding: utf-8; -*-
+# -*- coding: utf-8 -*-
 
 import itertools
 import platform
 
 from time import sleep
 from glob import glob
-from pyfirmata import Arduino, OUTPUT
+from pyfirmata2 import Arduino, OUTPUT
 
 
 class CubeDevice(object):
@@ -16,26 +16,27 @@ class CubeDevice(object):
         self.board = None
 
     def discover(self):
-        if platform.system() == 'Windows':
+        system = platform.system()
+        if system == 'Windows':
             return list(self._discover_windows())
-        elif platform.system() == 'Darwin':
+        elif system == 'Darwin':
             return list(self._discover_posix(['/dev/tty.usbmodem*', '/dev/tty.usbserial*']))
         else:
             return list(self._discover_posix(['/dev/ttyACM*', '/dev/ttyUSB*']))
 
     def _discover_windows(self):
-        import _winreg as winreg
+        import winreg
         path = r'HARDWARE\DEVICEMAP\SERIALCOMM'
         try:
             key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path)
-        except WindowsError:
+        except OSError:
             return
 
         for i in itertools.count():
             try:
                 val = winreg.EnumValue(key, i)
                 yield str(val[1])
-            except EnvironmentError:
+            except OSError:
                 break
 
     def _discover_posix(self, patterns):
@@ -56,7 +57,7 @@ class CubeDevice(object):
         self._write_pins(self.red_pins, 1)
 
     def blink(self):
-        for i in xrange(5):
+        for i in range(5):
             self.go_red()
             sleep(0.1)
             self.go_green()
