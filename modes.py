@@ -8,16 +8,21 @@ import urllib.error
 import json
 import threading
 import logging
-
 from time import sleep
 from wx.lib.newevent import NewEvent
 
-StatusChangedEvent, EVT_STATUS_CHANGED = NewEvent()
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'
+)
 
+StatusChangedEvent, EVT_STATUS_CHANGED = NewEvent()
 
 class Mode(object):
     def __init__(self):
         self._evt_transport = wx.Frame(wx.GetApp().GetTopWindow())
+        self.logger = logging.getLogger(self.__class__.__name__)
 
     def bind(self, evt, handler):
         self._evt_transport.Bind(evt, handler)
@@ -45,13 +50,18 @@ class ImapMode(Mode):
     def set_host_port(self, host, port):
         self._host = host
         self._port = port
+        self.logger.info("Установлен IMAP-сервер: %s:%d", host, port)
 
     def set_credentials(self, login, password):
-        self._login = login
-        self._password = password
+        if not login or not password:
+            raise ValueError("Логин и пароль не могут быть пустыми")
+        self._login = str(login).strip()
+        self._password = str(password)
+        self.logger.info("Учётные данные установлены для пользователя: %s", self._login)
 
     def loop(self):
         self._stopped = False
+        self.logger.info("Запущен цикл опроса IMAP")
         while not self._stopped:
             self.set_status(u"Проверка почты…")
             count = 0
@@ -59,10 +69,16 @@ class ImapMode(Mode):
             try:
                 count = self._fetch_unread_count()
                 message = u"Писем: {}".format(count)
+                self.logger.info("Успешно получено количество непрочитанных: %d", count)
             except imaplib.IMAP4.error as e:
                 message = u"Неверные логин/пароль"
-            except socket.error:
+                self.logger.error("Ошибка авторизации IMAP: %s", str(e))
+            except socket.error as e:
                 message = u"Нет соединения с сервером"
+                self.logger.error("Ошибка сети при подключении к IMAP: %s", str(e))
+            except Exception as e:
+                message = u"Неизвестная ошибка"
+                self.logger.exception("Необработанное исключение в _fetch_unread_count")
 
             self.set_status(message)
 
@@ -70,11 +86,14 @@ class ImapMode(Mode):
                 break
 
             if count > self._prev_count:
+                self.logger.info("Обнаружены новые письма → запуск мигания")
                 self.device.blink()
 
             if count:
+                self.logger.debug("Есть письма → включаем зелёный")
                 self.device.go_green()
             else:
+                self.logger.debug("Нет писем → включаем красный")
                 self.device.go_red()
 
             self._prev_count = count
@@ -85,19 +104,25 @@ class ImapMode(Mode):
                 countdown -= 0.1
                 self.set_status(u"{} ~ {:.0f}".format(message, countdown))
 
+        self.logger.info("Цикл опроса IMAP остановлен")
+
     def stop(self):
         self._stopped = True
+        self.logger.info("Получена команда остановки режима")
 
     def set_status(self, status):
         self.status = status
         self._post_event(StatusChangedEvent(status=status))
 
     def _fetch_unread_count(self):
+        self.logger.debug("Подключение к %s:%d", self._host, self._port)
         connection = imaplib.IMAP4_SSL(self._host, self._port)
         connection.login(self._login, self._password)
         connection.select()
         resp = connection.search(None, 'UnSeen')
-        return len(resp[1][0].split()) if resp[1][0] else 0
+        unread_count = len(resp[1][0].split()) if resp[1][0] else 0
+        connection.logout()
+        return unread_count
 
 
 class GMailMode(ImapMode):
@@ -115,42 +140,26 @@ class MailruMode(ImapMode):
 class SlackMode(ImapMode):
     def __init__(self, device, interval=10):
         self.UNREADS = []
-        self._init_logging()
         super(SlackMode, self).__init__(device, interval)
 
-    def _init_logging(self):
-        logger = logging.getLogger(SlackMode.__name__)
-        logger.setLevel(logging.INFO)
-        console_handler = logging.StreamHandler()
-        formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
-        console_handler.setFormatter(formatter)
-        logger.addHandler(console_handler)
-        self._logger = logger
-
-    def decorate(func):
-        base_url = 'https://slack.com/api/'
-
-        def wrapper(self, uri_part):
-            uri_part = func(self, uri_part)
-            token = self._login
-            return '{}{}?token={}'.format(base_url, uri_part, token)
-        return wrapper
-
-    @decorate
     def get_url(self, uri_part):
-        return uri_part
+        base_url = 'https://slack.com/api/'
+        token = self._login
+        return f"{base_url}{uri_part}?token={token}"
 
     def get_unreads_count(self, item_id, uri_part):
-        history_url = self.get_url('{}.history'.format(uri_part))
-        url = '{}&channel={}&unreads=True'.format(history_url, item_id)
+        history_url = self.get_url(f'{uri_part}.history')
+        url = f"{history_url}&channel={item_id}&unreads=True"
         try:
             with urllib.request.urlopen(url) as response:
                 data = response.read().decode('utf-8')
                 history = json.loads(data)
             unread_display = history.get('unread_count_display', 0)
             self.UNREADS.append(int(unread_display))
+            self.logger.debug("Канал %s: непрочитанных = %d", item_id, unread_display)
         except urllib.error.URLError as e:
-            self.error(e)
+            self.logger.error("Ошибка при запросе истории канала %s: %s", item_id, e)
+            raise
 
     def get_unreads(self, uri, key):
         url = self.get_url(uri)
@@ -159,15 +168,18 @@ class SlackMode(ImapMode):
                 data = response.read().decode('utf-8')
                 resp = json.loads(data)
         except urllib.error.URLError as e:
-            self.error(e)
-            return
+            self.logger.error("Ошибка при запросе %s: %s", uri, e)
+            raise
 
         if 'error' in resp:
-            self.error(str(resp['error']))
-            return
+            err_msg = resp['error']
+            self.logger.error("Slack API вернул ошибку: %s", err_msg)
+            raise LoginError(err_msg)
 
         items = resp.get(key, [])
         ids = [x['id'] for x in items]
+        self.logger.info("Найдено %d каналов/ЛС для проверки", len(ids))
+
         threads = []
         for item_id in ids:
             uri_part = uri.split('.')[0]
@@ -178,23 +190,18 @@ class SlackMode(ImapMode):
         for t in threads:
             t.join()
 
-    def error(self, message):
-        self._logger.error('Ошибка: %s', message)
-        self.set_status(str(message))
-        self.stop()
-        raise LoginError
-
     def _fetch_unread_count(self):
         self.UNREADS = []
         if not self._login:
-            message = 'Отсутствует токен.'
-            self.error(message)
+            msg = "Отсутствует токен Slack"
+            self.logger.error(msg)
+            raise LoginError(msg)
 
+        self.logger.info("Начинаю опрос Slack API")
         self._fetch_threads()
-        res = sum(self.UNREADS)
-        if res:
-            self._logger.info('Новых писем: %s', res)
-        return res
+        total = sum(self.UNREADS)
+        self.logger.info("Итого непрочитанных в Slack: %d", total)
+        return total
 
     def _fetch_threads(self):
         self.get_unreads('channels.list', 'channels')
